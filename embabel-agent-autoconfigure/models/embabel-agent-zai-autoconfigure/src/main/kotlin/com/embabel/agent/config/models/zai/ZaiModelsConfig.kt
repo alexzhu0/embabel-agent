@@ -21,6 +21,8 @@ import com.embabel.agent.openai.OpenAiCompatibleClientProperties
 import com.embabel.agent.openai.OpenAiCompatibleModelFactory
 import com.embabel.agent.spi.LlmService
 import com.embabel.agent.spi.common.RetryProperties
+import com.embabel.agent.spi.support.springai.SpringAiLlmService
+import com.embabel.agent.spi.support.springai.SpringAiNativeThinkingExtractor
 import com.embabel.common.ai.autoconfig.LlmAutoConfigMetadataLoader
 import com.embabel.common.ai.autoconfig.ProviderInitialization
 import com.embabel.common.ai.autoconfig.RegisteredModel
@@ -28,10 +30,15 @@ import com.embabel.common.ai.model.LlmOptions
 import com.embabel.common.ai.model.OptionsConverter
 import com.embabel.common.ai.model.PerTokenPricingModel
 import com.embabel.common.ai.model.PricingModel
+import com.embabel.common.ai.model.Thinking
+import com.embabel.common.core.thinking.ThinkingBlock
+import com.embabel.common.core.thinking.ThinkingOrigin
+import com.embabel.common.core.thinking.ThinkingTagType
 import com.embabel.common.util.ExcludeFromJacocoGeneratedReport
 import com.embabel.common.util.loggerFor
 import com.embabel.common.util.resolveApiKey
 import io.micrometer.observation.ObservationRegistry
+import org.springframework.ai.chat.model.ChatResponse
 import org.springframework.ai.chat.prompt.ChatOptions
 import org.springframework.ai.openai.OpenAiChatOptions
 import org.springframework.beans.factory.ObjectProvider
@@ -152,7 +159,7 @@ class ZaiModelsConfig(
         val registeredLlms = buildList {
             modelLoader.loadAutoConfigMetadata().models.forEach { modelDef ->
                 try {
-                    val llm = openAiCompatibleLlm(
+                    val baseLlm = openAiCompatibleLlm(
                         model = modelDef.modelId,
                         provider = ZaiModels.PROVIDER,
                         knowledgeCutoffDate = modelDef.knowledgeCutoffDate,
@@ -165,6 +172,11 @@ class ZaiModelsConfig(
                         } ?: PricingModel.ALL_YOU_CAN_EAT,
                         retryTemplate = properties.retryTemplate("zai-${modelDef.modelId}"),
                     )
+                    // All Z.ai GLM models support native reasoning ("thinking") surfaced via reasoning_content.
+                    val llm = (baseLlm as? SpringAiLlmService)?.copy(
+                        thinkingSupported = true,
+                        nativeThinkingExtractor = ZaiNativeThinkingExtractor,
+                    ) ?: baseLlm
 
                     // Register as singleton bean with the configured bean name
                     configurableBeanFactory.registerSingleton(modelDef.name, llm)
@@ -213,6 +225,43 @@ object ZaiOptionsConverter : OptionsConverter {
             .maxTokens(options.maxTokens)
             .presencePenalty(options.presencePenalty)
             .frequencyPenalty(options.frequencyPenalty)
+            .apply {
+                options.thinking.toZaiThinkingExtraBody()?.let { extraBody(it) }
+            }
             .build()
     }
+
+    /**
+     * Maps explicit [Thinking] states to Z.ai's OpenAI-compatible `thinking: { type: ... }` payload.
+     * Extraction-only thinking (`!enabled && !disabled`) and `null` omit the field so Z.ai's default applies.
+     */
+    private fun Thinking?.toZaiThinkingExtraBody(): Map<String, Any>? = when {
+        this == null -> null
+        this.enabled -> mapOf("thinking" to mapOf("type" to "enabled"))
+        this.disabled -> mapOf("thinking" to mapOf("type" to "disabled"))
+        else -> null
+    }
+}
+
+/**
+ * Extracts native reasoning blocks from Z.ai GLM responses served via Spring AI's OpenAI
+ * chat-completions client, which exposes `reasoning_content` under `"reasoningContent"`
+ * in [org.springframework.ai.chat.messages.AssistantMessage.getMetadata].
+ */
+internal object ZaiNativeThinkingExtractor : SpringAiNativeThinkingExtractor {
+
+    private const val REASONING_CONTENT_KEY = "reasoningContent"
+
+    override fun extract(response: ChatResponse): List<ThinkingBlock> =
+        response.results.mapNotNull { generation ->
+            val reasoning = (generation.output.metadata[REASONING_CONTENT_KEY] as? String)
+                ?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            ThinkingBlock(
+                content = reasoning,
+                tagType = ThinkingTagType.NO_PREFIX,
+                tagValue = "",
+                origin = ThinkingOrigin.NATIVE,
+            )
+        }
 }
