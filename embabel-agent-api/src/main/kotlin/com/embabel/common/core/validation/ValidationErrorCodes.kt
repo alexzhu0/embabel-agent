@@ -29,6 +29,12 @@ class ValidationErrorCodes {
         /** Two or more actions in the same agent share the same name, typically caused by overloaded @Action methods. */
         const val DUPLICATE_ACTION_NAME = "DUPLICATE_ACTION_NAME"
 
+        /** Two or more goals in the same agent scope share the same name. */
+        const val DUPLICATE_GOAL_NAME = "DUPLICATE_GOAL_NAME"
+
+        /** Two or more conditions in the same agent scope share the same name. */
+        const val DUPLICATE_CONDITION_NAME = "DUPLICATE_CONDITION_NAME"
+
         /** An action has preconditions whose backing methods take more than one parameter. */
         const val INVALID_ACTION_SIGNATURE = "INVALID_ACTION_SIGNATURE"
 

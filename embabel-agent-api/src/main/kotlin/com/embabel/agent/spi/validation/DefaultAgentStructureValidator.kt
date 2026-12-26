@@ -130,6 +130,40 @@ class DefaultAgentStructureValidator(
             )
         }
 
+        // Check for duplicate goal names
+        agentScope.goals.groupBy { it.name }.filter { it.value.size > 1 }.forEach { (name, _) ->
+            errors.add(
+                ValidationError(
+                    code = ValidationErrorCodes.DUPLICATE_GOAL_NAME,
+                    message = "Agent '${agentScope.name}' has more than one goal named '$name'",
+                    severity = ValidationSeverity.ERROR,
+                    location = ValidationLocation(
+                        type = "Goal",
+                        name = name,
+                        agentName = agentScope.name,
+                        component = agentScope.name
+                    )
+                )
+            )
+        }
+
+        // Check for duplicate condition names
+        agentScope.conditions.groupBy { it.name }.filter { it.value.size > 1 }.forEach { (name, _) ->
+            errors.add(
+                ValidationError(
+                    code = ValidationErrorCodes.DUPLICATE_CONDITION_NAME,
+                    message = "Agent '${agentScope.name}' has more than one condition named '$name'",
+                    severity = ValidationSeverity.ERROR,
+                    location = ValidationLocation(
+                        type = "Condition",
+                        name = name,
+                        agentName = agentScope.name,
+                        component = agentScope.name
+                    )
+                )
+            )
+        }
+
         // Validate action signatures
         agentScope.actions.forEach { action ->
             // Check if the action has any preconditions that require multiple parameters

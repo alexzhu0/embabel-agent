@@ -118,10 +118,64 @@ open class DefaultAgentPlatform(
         agents.values.sortedBy { it.name }
 
     override fun deploy(agent: Agent): DefaultAgentPlatform {
+        warnOnCapabilityNameCollisions(agent)
         agents[agent.name] = agent
         logger.debug("✅ Deployed agent {}\n\tdescription: {}", agent.name, agent.description)
         eventListener.onPlatformEvent(AgentDeploymentEvent(this, agent))
         return this
+    }
+
+    /**
+     * Logs a warning when [incoming] defines a goal, non-opaque action, or non-opaque condition
+     * whose name collides with another already-deployed agent. [agents] returns entries sorted
+     * by agent name, so the lexicographically earlier agent's capability wins in [goals],
+     * [actions], and [conditions] while the later agent's capability is shadowed.
+     */
+    private fun warnOnCapabilityNameCollisions(incoming: Agent) {
+        val otherAgents = agents.values.filter { it.name != incoming.name }.sortedBy { it.name }
+        if (otherAgents.isEmpty()) return
+
+        val incomingGoalNames = incoming.goals.map { it.name }.toSet()
+        val incomingActionNames = if (incoming.opaque) emptySet() else incoming.actions.map { it.name }.toSet()
+        val incomingConditionNames = if (incoming.opaque) emptySet() else incoming.conditions.map { it.name }.toSet()
+
+        for (existing in otherAgents) {
+            val retainedAgent = minOf(incoming.name, existing.name)
+            val shadowedAgent = maxOf(incoming.name, existing.name)
+
+            for (goal in existing.goals) {
+                if (goal.name in incomingGoalNames) {
+                    logger.warn(
+                        "Duplicate goal name '{}' across deployed agents: '{}' retains its goal and shadows '{}'",
+                        goal.name,
+                        retainedAgent,
+                        shadowedAgent,
+                    )
+                }
+            }
+            if (!incoming.opaque && !existing.opaque) {
+                for (action in existing.actions) {
+                    if (action.name in incomingActionNames) {
+                        logger.warn(
+                            "Duplicate action name '{}' across deployed agents: '{}' retains its action and shadows '{}'",
+                            action.name,
+                            retainedAgent,
+                            shadowedAgent,
+                        )
+                    }
+                }
+                for (condition in existing.conditions) {
+                    if (condition.name in incomingConditionNames) {
+                        logger.warn(
+                            "Duplicate condition name '{}' across deployed agents: '{}' retains its condition and shadows '{}'",
+                            condition.name,
+                            retainedAgent,
+                            shadowedAgent,
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun createBlackboard(

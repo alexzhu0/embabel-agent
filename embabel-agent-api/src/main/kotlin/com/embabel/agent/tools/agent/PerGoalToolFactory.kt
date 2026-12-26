@@ -98,16 +98,32 @@ class PerGoalToolFactory(
         remoteOnly: Boolean,
         listeners: List<AgenticEventListener>,
     ): List<GoalTool<*>> {
-        val goalTools = autonomy.agentPlatform.goals
+        val rawGoalTools = autonomy.agentPlatform.goals
             .filter { it.export.local }
             .filter { !remoteOnly || it.export.remote }
             .flatMap { goal ->
                 toolsForGoal(goal, listeners)
             }
-        if (goalTools.isEmpty()) {
+        if (rawGoalTools.isEmpty()) {
             logger.info("No goals found in agent platform, no tools will be published")
             return emptyList()
         }
+        val deduplicated = LinkedHashMap<String, GoalTool<*>>()
+        for (tool in rawGoalTools) {
+            val publishedName = tool.definition.name
+            val existing = deduplicated.putIfAbsent(publishedName, tool)
+            if (existing != null) {
+                logger.warn(
+                    "Duplicate published goal tool name '{}': keeping goal '{}' (input={}), dropping colliding goal '{}' (input={})",
+                    publishedName,
+                    existing.goal.name,
+                    existing.inputType.simpleName,
+                    tool.goal.name,
+                    tool.inputType.simpleName,
+                )
+            }
+        }
+        val goalTools = deduplicated.values.toList()
         logger.info("{} goal tools found in agent platform: {}", goalTools.size, goalTools)
         return goalTools
     }
@@ -122,12 +138,28 @@ class PerGoalToolFactory(
         listeners: List<AgenticEventListener>,
     ): List<Tool> {
         val goalTools = goalTools(remoteOnly, listeners)
-        return if (goalTools.isEmpty()) {
+        if (goalTools.isEmpty()) {
             logger.warn("No goal tools found, no tools will be published")
-            emptyList()
-        } else {
-            goalTools + platformTools
+            return emptyList()
         }
+        val reservedPlatformNames = platformTools.map { it.definition.name }.toSet()
+        val nonCollidingGoalTools = goalTools.filter { tool ->
+            val collides = tool.definition.name in reservedPlatformNames
+            if (collides) {
+                logger.warn(
+                    "Published goal tool '{}' for goal '{}' collides with reserved platform tool '{}' and will be omitted",
+                    tool.definition.name,
+                    tool.goal.name,
+                    tool.definition.name,
+                )
+            }
+            !collides
+        }
+        if (nonCollidingGoalTools.isEmpty()) {
+            logger.warn("No non-colliding goal tools found, no tools will be published")
+            return emptyList()
+        }
+        return nonCollidingGoalTools + platformTools
     }
 
 
